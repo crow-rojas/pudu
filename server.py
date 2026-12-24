@@ -31,6 +31,10 @@ FORCE_MIN_SECONDS = 5
 MAX_BODY = 1_000_000
 STARTED = time.time()
 FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED"}
+# why: migrations need extra care at review (order, reversibility, deploy sequence).
+MIGRATION_PATTERNS = re.compile(r"(^|/)migrations/\d.+\.py$")
+HOTFIX_PATTERN = re.compile(r"hotfix|hot-fix|cherry.?pick", re.IGNORECASE)
+LARGE_THRESHOLD = 500
 
 # why: GHE versions without merge queue reject the whole query; search() retries without this line.
 NEW_FIELDS = "mergeQueueEntry { position state } autoMergeRequest { enabledAt }"
@@ -53,6 +57,7 @@ fragment pr on PullRequest {
     ... on Mannequin { login avatarUrl } ... on Team { slug name }
   } } }
   latestReviews(first: 20) { nodes { state author { login avatarUrl } } }
+  files(first: 100) { nodes { path } }
   timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 20) @include(if: $requested) {
     nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } } } }
   }
@@ -71,12 +76,29 @@ query($q: String!, $n: Int!, $requested: Boolean!) {
 }
 """ + FRAGMENT
 
+# why: lightweight query for team workload — only reviewers, no file lists or thread details.
+WORKLOAD_QUERY = """
+query($q: String!, $n: Int!) {
+  rateLimit { cost remaining resetAt }
+  search(query: $q, type: ISSUE, first: $n) { issueCount nodes { ... on PullRequest {
+    url isDraft
+    author { login }
+    repository { nameWithOwner }
+    reviewRequests(first: 20) { nodes { requestedReviewer {
+      __typename ... on User { login avatarUrl } ... on Team { slug }
+    } } }
+    latestReviews(first: 20) { nodes { state author { login avatarUrl } } }
+  } } }
+}
+"""
+
 EMPTY = {
   "login": None, "avatarUrl": None, "fetchedAt": None, "rateLimit": None,
   "review": {"humans": [], "bots": []},
   "mine": {"returned": [], "approved": [], "waiting": [], "draft": []},
   "merged": [],
   "truncated": {},
+  "workload": [],
   "custom": [],
 }
 
@@ -234,6 +256,9 @@ def slim(node, me=None):
     "mergeQueue": node.get("mergeQueueEntry") and {k: node["mergeQueueEntry"].get(k) for k in ("position", "state")},
     "autoMerge": bool(node.get("autoMergeRequest")),
     "stackParent": None,
+    "hasMigrations": any(MIGRATION_PATTERNS.search(f.get("path", "")) for f in nodes(node, "files")),
+    "isHotfix": bool(HOTFIX_PATTERN.search(node.get("headRefName") or "")),
+    "isLarge": (node.get("additions") or 0) + (node.get("deletions") or 0) >= LARGE_THRESHOLD,
   }
 
 
@@ -243,7 +268,7 @@ STRINGS = {
     "decision": {"APPROVED": "approved", "CHANGES_REQUESTED": "changes requested", "REVIEW_REQUIRED": "review required"},
     "review": {"APPROVED": "approved", "CHANGES_REQUESTED": "requested changes", "COMMENTED": "commented", "DISMISSED": "dismissed"},
     "sections": {
-      "review": "Needs your review", "returned": "Needs your attention", "approved": "Approved",
+      "review": "Pending Bot Review", "returned": "Needs your attention", "approved": "Approved",
       "waiting": "Waiting for review", "draft": "Drafts", "merged": "Merged this week", "bots": "Bots",
     },
     "rereview": "re-review: new commits", "stack": "on top of #{}", "queue": "in merge queue", "auto": "auto-merge on",
@@ -261,7 +286,7 @@ STRINGS = {
     "decision": {"APPROVED": "aprobado", "CHANGES_REQUESTED": "cambios pedidos", "REVIEW_REQUIRED": "falta review"},
     "review": {"APPROVED": "aprobó", "CHANGES_REQUESTED": "pidió cambios", "COMMENTED": "comentó", "DISMISSED": "descartada"},
     "sections": {
-      "review": "Necesitan tu review", "returned": "Necesitan tu atención", "approved": "Aprobados",
+      "review": "Revisión del bot pendiente", "returned": "Necesitan tu atención", "approved": "Aprobados",
       "waiting": "Esperando review", "draft": "Drafts", "merged": "Mergeados esta semana", "bots": "Bots",
     },
     "rereview": "re-review: commits nuevos", "stack": "sobre #{}", "queue": "en merge queue", "auto": "auto-merge activado",
@@ -328,6 +353,13 @@ def md_line(p, lang="en"):
     bits.append(f"+{p['additions']} -{p['deletions']}" + (s["files"].format(n) + "s" * (n != 1) if n is not None else ""))
   if p["labels"]:
     bits.append(s["labels"].format(", ".join(l["name"] for l in p["labels"])))
+  chips = [c for c in (
+    "migrations" if p.get("hasMigrations") else None,
+    "hotfix" if p.get("isHotfix") else None,
+    "large" if p.get("isLarge") else None,
+  ) if c]
+  if chips:
+    bits.append("⚠ " + ", ".join(chips))
   when = next((s[k].format(ago(p[k + "At"], lang)) for k in ("requested", "merged", "updated") if ts(p[k + "At"])), None)
   if when:
     bits.append(when)
@@ -425,6 +457,34 @@ def requested_via(p, me, team=True):
   return "direct" if me in logins else next((l for l in logins if team and l.startswith("team:")), None)
 
 
+def team_workload(raw):
+  """Count pending review requests per person across the org."""
+  reviewers = {}  # login -> {avatar, pending: int, done: int}
+  for n in raw.get("search", {}).get("nodes", []):
+    if not n or n.get("isDraft"):
+      continue
+    author = dig(n, "author", "login")
+    for req in nodes(n, "reviewRequests"):
+      rr = req.get("requestedReviewer") or {}
+      if rr.get("__typename") == "Team":
+        continue
+      login = rr.get("login")
+      if login and login != author:
+        r = reviewers.setdefault(login, {"avatar": rr.get("avatarUrl"), "pending": 0, "done": 0})
+        r["pending"] += 1
+    for rev in nodes(n, "latestReviews"):
+      a = rev.get("author") or {}
+      login = a.get("login")
+      if login and login != author and rev.get("state") in ("APPROVED", "CHANGES_REQUESTED", "COMMENTED"):
+        r = reviewers.setdefault(login, {"avatar": a.get("avatarUrl"), "pending": 0, "done": 0})
+        r["done"] += 1
+  return sorted(
+    [{"login": k, "avatar": v["avatar"], "pending": v["pending"], "done": v["done"]}
+     for k, v in reviewers.items()],
+    key=lambda r: (-r["pending"], r["login"]),
+  )
+
+
 def all_prs(d):
   for _, path in MD_SECTIONS:
     yield from dig(d, *path) or []
@@ -477,6 +537,7 @@ def build(review_raw, mine_raw, merged_raw, rereview_raw=None, custom=()):
       if (dig(raw, "search", "issueCount") or 0) > len(dig(raw, "search", "nodes") or [])
     },
     "custom": [{"id": s["id"], "title": s["title"], "prs": desc(prs(raw, True), "updatedAt"), "error": err} for s, raw, err in custom],
+    "workload": [],
   })
 
 
@@ -592,7 +653,7 @@ def fetch():
 
   # why: one combined query runs the searches serially and hits GitHub's ~10s timeout (502);
   # parallel calls finish in the time of the slowest.
-  with ThreadPoolExecutor(5 + len(sections)) as pool:
+  with ThreadPoolExecutor(6 + len(sections)) as pool:
     jobs = [
       # why: when results overflow `first`, keep the freshest; search has no sort by merge date.
       pool.submit(search, f"{base} review-requested:@me sort:updated-desc", 100, True),
@@ -602,8 +663,14 @@ def fetch():
     ]
     extra = [(s, pool.submit(custom, section_query(s["query"]))) for s in sections]
     accounts = pool.submit(gh_accounts)
+    # why: team workload uses a lightweight fragment without files/threads to save API points.
+    workload_job = pool.submit(lambda: graphql(WORKLOAD_QUERY, q=f"{base} org:Finnecto sort:updated-desc", n=100))
     last_words(jobs[1].result())
     d = build(*(j.result() for j in jobs), [(s, *j.result()) for s, j in extra])
+    try:
+      d["workload"] = team_workload(workload_job.result())
+    except Exception:
+      d["workload"] = []
   host = (config_account(c) or {}).get("host") or DEFAULT_HOST
   return {**d, "accounts": accounts.result() or [{"host": host, "user": d["login"], "active": True}]}
 
@@ -727,6 +794,78 @@ def current_account(c, accounts):
   return config_account(c) or a and {"host": a["host"], "user": a["user"]}
 
 
+_visual_metadata = {}
+_human_review_status = {}
+
+
+def human_review_pending(entry, status):
+  """A saved technical receipt cannot override the live GitHub decision."""
+  return bool(status and status.get("state") == "OPEN"
+              and status.get("reviewDecision") != "APPROVED"
+              and status.get("headRefOid") == entry.get("head")
+              and status.get("baseRefOid") == entry.get("base"))
+
+
+def visual_review_queue(force=False):
+  """Read the reviewer's local queue; never changes GitHub review state."""
+  path = HERE.parent / "local-pr-review" / "state" / "visual-review-pending.json"
+  try:
+    entries = json.loads(path.read_text())
+    if not isinstance(entries, list):
+      raise ValueError("Invalid queue")
+    items = [p for p in entries if isinstance(p, dict) and p.get("technical_ready") is True
+             and re.fullmatch(r"https://github\.com/Finnecto/[A-Za-z0-9_.-]+/pull/\d+", str(p.get("url", "")))]
+    # Older queue entries lack author metadata, and reviewed PRs may no longer
+    # appear in the inbox. Resolve them directly, caching successes and failures.
+    account = config_account(read_config()) or {}
+    status_key = (account.get("host"), account.get("user"),
+                  tuple(sorted(p["url"] for p in items)))
+    cached_status = _human_review_status.get(status_key)
+    if items and (force or not cached_status or time.time() - cached_status["at"] > 60):
+      fields = []
+      for i, item in enumerate(items):
+        parts = item["url"].split("/")
+        fields.append(f'p{i}:repository(owner:"Finnecto",name:{json.dumps(parts[4])})'
+                      f'{{pullRequest(number:{int(parts[6])})'
+                      '{state reviewDecision headRefOid baseRefOid}}')
+      try:
+        response = json.loads(gh("api", "--hostname", "github.com", "graphql",
+                                 "-f", "query=query {" + " ".join(fields) + "}", env=gh_env()))
+        if response.get("errors"):
+          raise ValueError("Could not verify human review queue")
+        statuses = {item["url"]: response["data"][f"p{i}"]["pullRequest"]
+                    for i, item in enumerate(items)}
+      except (RuntimeError, subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError):
+        return {"items": [], "updatedAt": None, "available": False}
+      cached_status = {"at": time.time(), "statuses": statuses}
+      _human_review_status.clear()
+      _human_review_status[status_key] = cached_status
+    if items:
+      items = [p for p in items if human_review_pending(
+        p, cached_status["statuses"].get(p["url"]))]
+    for item in items:
+      if item.get("author") and item.get("authorAvatar") and item.get("title"):
+        continue
+      key = (account.get("host"), account.get("user"), item["url"])
+      cached = _visual_metadata.get(key)
+      if not cached or time.time() - cached["at"] > cached["ttl"]:
+        metadata = {}
+        try:
+          number = item["url"].rsplit("/", 1)[1]
+          pr = json.loads(gh("api", "--hostname", "github.com",
+                            f"repos/Finnecto/{item['url'].split('/')[4]}/pulls/{number}", env=gh_env()))
+          metadata = {"author": pr["user"]["login"],
+                      "authorAvatar": pr["user"]["avatar_url"], "title": pr["title"]}
+        except (RuntimeError, subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError):
+          pass
+        cached = {"at": time.time(), "ttl": 3600 if metadata else 60, "data": metadata}
+        _visual_metadata[key] = cached
+      item.update(cached["data"])
+    return {"items": items, "updatedAt": iso_at(path.stat().st_mtime), "available": True}
+  except (OSError, ValueError):
+    return {"items": [], "updatedAt": None, "available": False}
+
+
 def data(force=False, lang="en"):
   with _lock:
     c = read_config()
@@ -751,7 +890,16 @@ def data(force=False, lang="en"):
       _cache["at"] = time.time()
     if DEMO:
       c = {"snoozed": {"octo-labs/docs#212": {"until": iso_at(STARTED + 20 * 3600), "updatedAt": "9999"}}, **c}
-    return view({**EMPTY, **(_cache["data"] or {}), "error": _cache["error"], "errorKind": _cache["errorKind"]}, c, lang)
+    result = view({**EMPTY, **(_cache["data"] or {}), "error": _cache["error"], "errorKind": _cache["errorKind"]}, c, lang)
+    result["visualReview"] = visual_review_queue(force=force) if not DEMO and result.get("login") == "jtmeyer98" else None
+    if result["visualReview"]:
+      known = {p["url"]: p for p in all_prs(_cache["data"] or {})}
+      for item in result["visualReview"]["items"]:
+        pr = known.get(item["url"], {})
+        for field in ("author", "authorAvatar", "title"):
+          if pr.get(field):
+            item[field] = pr[field]
+    return result
 
 
 def iso_at(t):
@@ -1218,6 +1366,7 @@ def selftest():
     ]},
     "latestReviews": {"nodes": [{"state": "APPROVED", "author": {"login": "a", "avatarUrl": "x"}}, {"state": "COMMENTED", "author": None},
                                 {"state": "CHANGES_REQUESTED", "author": {"login": "b", "avatarUrl": "y"}}]},
+    "files": {"nodes": [{"path": "api/views.py"}, {"path": "api/migrations/0042_add_field.py"}]},
     "timelineItems": {"nodes": [
       {"createdAt": "T1", "requestedReviewer": {"__typename": "User", "login": "me"}},
       {"createdAt": "T2", "requestedReviewer": {"__typename": "Team"}},
@@ -1253,6 +1402,15 @@ def selftest():
   assert slim({**rerequested, "reviewRequests": {"nodes": []}})["decision"] == "CHANGES_REQUESTED"
   assert not slim({**node, "baseRefName": "develop"})["stacked"]
   assert p["key"] == "o/r#1" and p["mergeQueue"] is None and p["autoMerge"] is False and p["stackParent"] is None
+  assert p["hasMigrations"] and not p["isHotfix"] and p["isLarge"] is False
+  assert slim({**node, "headRefName": "hotfix/urgent-fix"})["isHotfix"]
+  assert slim({**node, "headRefName": "cherry-pick-123"})["isHotfix"]
+  assert not slim({**node, "headRefName": "feat/new-feature"})["isHotfix"]
+  assert slim({**node, "additions": 400, "deletions": 200})["isLarge"]
+  assert not slim({**node, "additions": 200, "deletions": 100})["isLarge"]
+  assert not slim({**node, "files": {"nodes": [{"path": "api/views.py"}]}})["hasMigrations"]
+  assert slim({**node, "files": {"nodes": [{"path": "budget/migrations/0001_initial.py"}]}})["hasMigrations"]
+  assert "migrations" in md_line(p) and "hotfix" not in md_line(p)
   q = slim({**node, "mergeQueueEntry": {"position": 3, "state": "QUEUED"}, "autoMergeRequest": {"enabledAt": "x"}})
   assert q["mergeQueue"] == {"position": 3, "state": "QUEUED"} and q["autoMerge"]
   assert "in merge queue (#3) · auto-merge on" in md_line(q) and "en merge queue (#3) · auto-merge activado" in md_line(q, "es")
@@ -1414,12 +1572,12 @@ def selftest():
   ves = view(out, {}, "es")
   assert [{k: x for k, x in p.items() if k != "md"} for p in ves["review"]["humans"]] == out["review"]["humans"]
   assert ves["review"]["humans"][0]["md"] == md_line(out["review"]["humans"][0], "es")
-  assert inbox_md(view(out, {"hidden": ["o/r", "gone/repo"]}, "es"), (), "es").startswith("# PRs de @me\n\nRepos ocultos: gone/repo, o/r\n\n## Necesitan tu review (0)")
+  assert inbox_md(view(out, {"hidden": ["o/r", "gone/repo"]}, "es"), (), "es").startswith("# PRs de @me\n\nRepos ocultos: gone/repo, o/r\n\n## Revisión del bot pendiente (0)")
   md = inbox_md(ves, (), "es")
-  assert md.startswith("# PRs de @me\n\n## Necesitan tu review (2)\n\n- t (o/r#2)") and "## Necesitan tu atención (1)\n\n- t (o/r#8)" in md
+  assert md.startswith("# PRs de @me\n\n## Revisión del bot pendiente (2)\n\n- t (o/r#2)") and "## Necesitan tu atención (1)\n\n- t (o/r#8)" in md
   assert inbox_md(ves, {"approved"}, "es") == f"# PRs de @me\n\n## Aprobados (1)\n\n{ves['mine']['approved'][0]['md']}\n"
   md = inbox_md(view(out, {}))
-  assert md.startswith("# PRs for @me\n\n## Needs your review (2)\n\n- t (o/r#2)") and "## Needs your attention (1)\n\n- t (o/r#8)" in md
+  assert md.startswith("# PRs for @me\n\n## Pending Bot Review (2)\n\n- t (o/r#2)") and "## Needs your attention (1)\n\n- t (o/r#8)" in md
   assert "## Merged this week (2)" in md and "merged " in md
   assert out["truncated"] == {} and all(p["rereview"] is False for p in out["review"]["humans"])
 
