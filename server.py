@@ -32,6 +32,10 @@ MAX_BODY = 1_000_000
 STARTED = time.time()
 FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED"}
 
+MIGRATION_PATTERNS = re.compile(r"(^|/)migrations/\d.+\.py$")
+HOTFIX_PATTERN = re.compile(r"hotfix|hot-fix|cherry.?pick", re.IGNORECASE)
+LARGE_THRESHOLD = 500
+
 # why: GHE versions without merge queue reject the whole query; search() retries without this line.
 NEW_FIELDS = "mergeQueueEntry { position state } autoMergeRequest { enabledAt }"
 FRAGMENT = """
@@ -53,6 +57,7 @@ fragment pr on PullRequest {
     ... on Mannequin { login avatarUrl } ... on Team { slug name }
   } } }
   latestReviews(first: 20) { nodes { state author { login avatarUrl } } }
+  files(first: 100) { nodes { path } }
   timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 20) @include(if: $requested) {
     nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { __typename ... on User { login } } } }
   }
@@ -235,6 +240,10 @@ def slim(node, me=None):
     "mergeQueue": node.get("mergeQueueEntry") and {k: node["mergeQueueEntry"].get(k) for k in ("position", "state")},
     "autoMerge": bool(node.get("autoMergeRequest")),
     "stackParent": None,
+    # why: files(first:100) may miss migrations in PRs with 100+ files; a chip is better than nothing.
+    "hasMigrations": any(MIGRATION_PATTERNS.search(f.get("path", "")) for f in nodes(node, "files")),
+    "isHotfix": bool(HOTFIX_PATTERN.search(node.get("headRefName") or "")),
+    "isLarge": (node.get("additions") or 0) + (node.get("deletions") or 0) >= LARGE_THRESHOLD,
   }
 
 
@@ -329,6 +338,13 @@ def md_line(p, lang="en"):
     bits.append(f"+{p['additions']} -{p['deletions']}" + (s["files"].format(n) + "s" * (n != 1) if n is not None else ""))
   if p["labels"]:
     bits.append(s["labels"].format(", ".join(l["name"] for l in p["labels"])))
+  chips = [c for c in (
+    "migrations" if p.get("hasMigrations") else None,
+    "hotfix" if p.get("isHotfix") else None,
+    "large" if p.get("isLarge") else None,
+  ) if c]
+  if chips:
+    bits.append("⚠ " + ", ".join(chips))
   when = next((s[k].format(ago(p[k + "At"], lang)) for k in ("requested", "merged", "updated") if ts(p[k + "At"])), None)
   if when:
     bits.append(when)
@@ -1287,6 +1303,7 @@ def selftest():
       {"createdAt": "T3", "requestedReviewer": {"__typename": "User", "login": "me"}},
       {"createdAt": "T4", "requestedReviewer": {"__typename": "User", "login": "other"}},
     ]},
+    "files": {"nodes": [{"path": "api/views.py"}, {"path": "api/migrations/0042_add_field.py"}]},
   }
   p = slim(node, "me")
   assert p["bot"] and p["conflict"] and p["stacked"] and p["checks"] == "FAILURE" and p["failedChecks"] == ["lint", "ci/x"]
@@ -1316,6 +1333,15 @@ def selftest():
   assert slim({**rerequested, "reviewRequests": {"nodes": []}})["decision"] == "CHANGES_REQUESTED"
   assert not slim({**node, "baseRefName": "develop"})["stacked"]
   assert p["key"] == "o/r#1" and p["mergeQueue"] is None and p["autoMerge"] is False and p["stackParent"] is None
+  assert p["hasMigrations"] and not p["isHotfix"] and p["isLarge"] is False
+  assert slim({**node, "headRefName": "hotfix/urgent-fix"})["isHotfix"]
+  assert slim({**node, "headRefName": "cherry-pick-123"})["isHotfix"]
+  assert not slim({**node, "headRefName": "feat/new-feature"})["isHotfix"]
+  assert slim({**node, "additions": 400, "deletions": 200})["isLarge"]
+  assert not slim({**node, "additions": 200, "deletions": 100})["isLarge"]
+  assert not slim({**node, "files": {"nodes": [{"path": "api/views.py"}]}})["hasMigrations"]
+  assert slim({**node, "files": {"nodes": [{"path": "budget/migrations/0001_initial.py"}]}})["hasMigrations"]
+  assert "migrations" in md_line(p) and "hotfix" not in md_line(p)
   q = slim({**node, "mergeQueueEntry": {"position": 3, "state": "QUEUED"}, "autoMergeRequest": {"enabledAt": "x"}})
   assert q["mergeQueue"] == {"position": 3, "state": "QUEUED"} and q["autoMerge"]
   assert "in merge queue (#3) · auto-merge on" in md_line(q) and "en merge queue (#3) · auto-merge activado" in md_line(q, "es")

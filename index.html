@@ -217,6 +217,9 @@ div.sec .sec-h{cursor:default}
 .tag{display:inline-flex;align-items:center;gap:4px;height:18px;padding:0 6px;border-radius:5px;font-size:11.5px;background:var(--surface-2);color:var(--muted);flex:none}
 .tag .i{width:12px;height:12px}
 .tag code{font:11px var(--mono);max-width:180px;overflow:hidden;text-overflow:ellipsis}
+.tag.chip-warn{background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--warn)}
+.tag.chip-bad{background:color-mix(in srgb,var(--bad) 14%,transparent);color:var(--bad)}
+.tag.chip-info{background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--accent)}
 .lbl i{width:7px;height:7px;border-radius:50%;background:var(--lc,var(--faint))}
 .people{display:flex;justify-content:center;padding-left:6px}
 .people .av{margin-left:-6px}
@@ -447,6 +450,7 @@ const T = {
     viaTeam: s => `via team ${s}`, viaTeamTip: s => `They asked the ${s} team, not you directly`, queue: n => n ? `Queue #${n}` : 'In queue', queueTip: s => `Merge queue: ${s}`,
     autoMerge: 'Auto-merge', autoMergeTip: 'GitHub merges it once the required checks and reviews pass', onTopOf: n => `on top of #${n}`,
     workloadTitle: 'Review load', you: 'you', workloadTip: p => `${p} pending review${p === 1 ? '' : 's'}`,
+    chipMigration: 'This PR includes database migrations', chipHotfix: 'Branch name indicates a hotfix', chipLarge: 'Large PR: 500+ changed lines', chipLargeLabel: 'large',
     openThreads: n => `${n} open thread${n === 1 ? '' : 's'}`, nothingIn: 'Nothing in:', noMatchIn: 'No matches in:', truncTip: 'Open the full search on GitHub (Pudú fetched only part of it)',
     someRepos: (a, b) => `${a} of ${b} repos`, allRepos: 'All repos', saveReposFail: "Couldn't save the repos:",
     botsTip: 'Choose which bots count as people', botsNote: 'Checked bots show up in Needs your review, like people.',
@@ -513,7 +517,9 @@ const T = {
     rereview: 'Commits nuevos', rereviewTip: 'Commits nuevos desde tu review', waiting: 'Esperando review',
     viaTeam: s => `vía equipo ${s}`, viaTeamTip: s => `Se lo pidieron al equipo ${s}, no a ti directamente`, queue: n => n ? `Cola #${n}` : 'En cola', queueTip: s => `Merge queue: ${s}`,
     autoMerge: 'Auto-merge', autoMergeTip: 'GitHub lo mergea cuando pasen los checks y reviews requeridos', onTopOf: n => `sobre #${n}`,
+<<<<<<< HEAD
     workloadTitle: 'Carga de reviews', you: 'tú', workloadTip: p => `${p} review${p === 1 ? '' : 's'} pendiente${p === 1 ? '' : 's'}`,
+    chipMigration: 'Esta PR incluye migraciones de base de datos', chipHotfix: 'El nombre de la rama indica un hotfix', chipLarge: 'PR grande: 500+ líneas cambiadas', chipLargeLabel: 'grande',
     openThreads: n => `${n} hilo${n === 1 ? '' : 's'} sin resolver`, nothingIn: 'Nada en:', noMatchIn: 'Sin coincidencias en:', truncTip: 'Abre la búsqueda completa en GitHub (Pudú trajo solo una parte)',
     someRepos: (a, b) => `${a} de ${b} repos`, allRepos: 'Todos los repos', saveReposFail: 'No pude guardar los repos:',
     botsTip: 'Elegir qué bots cuentan como personas', botsNote: 'Los bots marcados aparecen en Necesitan tu review, como personas.',
@@ -771,6 +777,9 @@ function flags(p, sec, depth) {
     out.push(`<span class="tag lbl"><i ${c}></i>${esc(l.name)}</span>`);
   }
   if (ls.length > 2) out.push(`<span class="tag z" data-tip="${esc(ls.slice(2).map(l => l.name).join(', '))}">+${ls.length - 2}</span>`);
+  if (p.hasMigrations) out.push(`<span class="tag chip-warn z" data-tip="${esc(t('chipMigration'))}">migrations</span>`);
+  if (p.isHotfix) out.push(`<span class="tag chip-bad z" data-tip="${esc(t('chipHotfix'))}">hotfix</span>`);
+  if (p.isLarge) out.push(`<span class="tag chip-info z" data-tip="${esc(t('chipLarge'))}">${t('chipLargeLabel')}</span>`);
   return out.join('');
 }
 // why: a stack reads bottom-up, so each child sits right under the PR it builds on.
