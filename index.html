@@ -100,6 +100,18 @@ kbd{font:600 11px/1 var(--mono);padding:2px 5px;border-radius:4px;border:1px sol
 .nav a.hot b{background:var(--accent);color:var(--accent-ink)}
 .nav .gap{height:1px;margin:6px 10px;background:var(--line)}
 
+/* workload panel */
+.workload{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+.workload h3{margin:0 0 8px 10px;font-size:11.5px;font-weight:650;text-transform:uppercase;letter-spacing:.04em;color:var(--faint)}
+.wl-row{display:flex;align-items:center;gap:8px;padding:3px 10px;border-radius:6px;font-size:12.5px}
+.wl-row:hover{background:var(--hover)}
+.wl-row img{width:20px;height:20px;border-radius:50%;flex:none}
+.wl-row .wl-ini{width:20px;height:20px;border-radius:50%;flex:none;display:grid;place-items:center;background:var(--surface-2);font:600 9px/1 var(--font);color:var(--muted);text-transform:uppercase}
+.wl-row span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
+.wl-row b{font-weight:600;font-variant-numeric:tabular-nums;min-width:18px;text-align:center;padding:1px 5px;border-radius:4px;font-size:11.5px}
+.wl-row b.wl-pending{background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent)}
+.wl-row b.wl-zero{color:var(--faint);background:none}
+
 /* repo picker + banner */
 .pop{position:fixed;inset:52px 16px auto auto;margin:0;width:320px;max-width:calc(100vw - 32px);max-height:min(70vh,560px);overflow:auto;padding:6px;
   border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink);box-shadow:0 20px 50px -12px rgba(0,0,0,.4)}
@@ -338,7 +350,7 @@ dialog form.snz-custom{display:flex;gap:6px;margin:6px 0 0;padding:10px 0 0;bord
 </header>
 
 <div class="shell">
-  <nav class="side" data-i18n-attr="aria-label:sections"><ul class="nav" id="nav"></ul></nav>
+  <nav class="side" data-i18n-attr="aria-label:sections"><ul class="nav" id="nav"></ul><div class="workload" id="workload" hidden></div></nav>
   <main id="main">
     <div id="banner" class="banner" role="status" hidden></div>
     <div id="app" aria-busy="true">
@@ -434,6 +446,7 @@ const T = {
     rereview: 'New commits', rereviewTip: 'New commits since your review', waiting: 'Waiting for review',
     viaTeam: s => `via team ${s}`, viaTeamTip: s => `They asked the ${s} team, not you directly`, queue: n => n ? `Queue #${n}` : 'In queue', queueTip: s => `Merge queue: ${s}`,
     autoMerge: 'Auto-merge', autoMergeTip: 'GitHub merges it once the required checks and reviews pass', onTopOf: n => `on top of #${n}`,
+    workloadTitle: 'Review load', you: 'you', workloadTip: p => `${p} pending review${p === 1 ? '' : 's'}`,
     openThreads: n => `${n} open thread${n === 1 ? '' : 's'}`, nothingIn: 'Nothing in:', noMatchIn: 'No matches in:', truncTip: 'Open the full search on GitHub (Pudú fetched only part of it)',
     someRepos: (a, b) => `${a} of ${b} repos`, allRepos: 'All repos', saveReposFail: "Couldn't save the repos:",
     botsTip: 'Choose which bots count as people', botsNote: 'Checked bots show up in Needs your review, like people.',
@@ -500,6 +513,7 @@ const T = {
     rereview: 'Commits nuevos', rereviewTip: 'Commits nuevos desde tu review', waiting: 'Esperando review',
     viaTeam: s => `vía equipo ${s}`, viaTeamTip: s => `Se lo pidieron al equipo ${s}, no a ti directamente`, queue: n => n ? `Cola #${n}` : 'En cola', queueTip: s => `Merge queue: ${s}`,
     autoMerge: 'Auto-merge', autoMergeTip: 'GitHub lo mergea cuando pasen los checks y reviews requeridos', onTopOf: n => `sobre #${n}`,
+    workloadTitle: 'Carga de reviews', you: 'tú', workloadTip: p => `${p} review${p === 1 ? '' : 's'} pendiente${p === 1 ? '' : 's'}`,
     openThreads: n => `${n} hilo${n === 1 ? '' : 's'} sin resolver`, nothingIn: 'Nada en:', noMatchIn: 'Sin coincidencias en:', truncTip: 'Abre la búsqueda completa en GitHub (Pudú trajo solo una parte)',
     someRepos: (a, b) => `${a} de ${b} repos`, allRepos: 'Todos los repos', saveReposFail: 'No pude guardar los repos:',
     botsTip: 'Elegir qué bots cuentan como personas', botsNote: 'Los bots marcados aparecen en Necesitan tu review, como personas.',
@@ -878,6 +892,7 @@ function render() {
 
   renderRepos();
   renderBots();
+  renderWorkload();
 
   renderChrome();
   tick();
@@ -889,6 +904,20 @@ const SEARCH = {
   merged: () => `is:pr author:@me is:merged merged:>=${new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10)}`,
 };
 const searchUrl = k => `https://${esc(S.data?.account?.host || 'github.com')}/search?type=pullrequests&q=${encodeURIComponent(SEARCH[k]())}`;
+
+function renderWorkload() {
+  const wl = arr(S.data?.workload);
+  const el = $('#workload');
+  if (!wl.length) { el.hidden = true; return; }
+  el.hidden = false;
+  const me = S.data?.login;
+  el.innerHTML = `<h3>${t('workloadTitle')}</h3>` + wl.map(r => {
+    const img = r.avatar ? `<img src="${esc(r.avatar)}&s=40" alt="">` : `<div class="wl-ini">${esc(r.login.slice(0, 2))}</div>`;
+    const cls = r.pending ? 'wl-pending' : 'wl-zero';
+    const isMe = r.login === me;
+    return `<div class="wl-row${isMe ? ' wl-me' : ''}" title="${esc(t('workloadTip', r.pending))}">${img}<span>${esc(r.login)}${isMe ? ` (${t('you')})` : ''}</span><b class="${cls}">${r.pending}</b></div>`;
+  }).join('');
+}
 
 // why: checkboxes show the pending choice while the POST is in flight, so a poll can't flip them back.
 const isHidden = r => S.hiddenWant ? S.hiddenWant.has(r.repo) : !!r.hidden;
