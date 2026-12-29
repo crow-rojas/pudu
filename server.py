@@ -426,30 +426,19 @@ def requested_via(p, me, team=True):
   return "direct" if me in logins else next((l for l in logins if team and l.startswith("team:")), None)
 
 
-def team_workload(d, hidden=()):
-  """Count pending reviews per person from already-fetched inbox data."""
-  reviewers = {}  # login -> {avatar, pending: int, done: int}
-  prs = list(all_prs(d))
-  for p in prs:
-    if p.get("draft") or (p.get("repo") in hidden):
-      continue
-    author = p.get("author")
-    is_bot = p.get("bot")
-    for rv in p.get("pending") or []:
-      login = rv.get("login")
-      if not login or login.startswith("team:") or login == author or is_bot:
+def team_workload(orgs_data):
+  """Count pending reviews per person using org_load data (org-wide counts, not inbox-only)."""
+  merged = {}  # login -> {avatar, pending}
+  for org_data in orgs_data:
+    for m in org_data.get("members") or []:
+      login = m.get("login")
+      if not login:
         continue
-      r = reviewers.setdefault(login, {"avatar": rv.get("avatar"), "pending": 0, "done": 0})
-      r["pending"] += 1
-    for rv in p.get("reviews") or []:
-      login = rv.get("login")
-      if not login or login == author or is_bot:
-        continue
-      r = reviewers.setdefault(login, {"avatar": rv.get("avatar"), "pending": 0, "done": 0})
-      r["done"] += 1
+      r = merged.setdefault(login, {"avatar": m.get("avatar"), "pending": 0})
+      r["pending"] += (org_data.get("counts") or {}).get(login, 0)
   return sorted(
-    [{"login": k, "avatar": v["avatar"], "pending": v["pending"], "done": v["done"]}
-     for k, v in reviewers.items()],
+    [{"login": k, "avatar": v["avatar"], "pending": v["pending"]}
+     for k, v in merged.items()],
     key=lambda r: (-r["pending"], r["login"]),
   )
 
@@ -607,7 +596,8 @@ def section_query(q):
 def fetch():
   if DEMO:
     d = build(*demo_raws())
-    d["workload"] = team_workload(d)
+    orgs = {p["owner"] for p in all_prs(d) if p.get("owner")}
+    d["workload"] = team_workload([org_load(demo_gql, o) for o in orgs])
     return {**d, "accounts": DEMO_ACCOUNTS}
   base = "is:pr is:open archived:false"
   # why: GitHub reads merged:>=DATE in UTC; a local date would shift the window near midnight.
@@ -636,7 +626,14 @@ def fetch():
     accounts = pool.submit(gh_accounts)
     last_words(jobs[1].result())
     d = build(*(j.result() for j in jobs), [(s, *j.result()) for s, j in extra])
-    d["workload"] = team_workload(d, hidden_repos(c))
+    orgs = {p["owner"] for p in all_prs(d) if p.get("owner")}
+    loads = []
+    for o in orgs:
+      try:
+        loads.append(org_load(graphql, o))
+      except Exception:
+        pass  # why: a failing org (SAML, no access) skips its members; the rest still show.
+    d["workload"] = team_workload(loads)
   host = (config_account(c) or {}).get("host") or DEFAULT_HOST
   return {**d, "accounts": accounts.result() or [{"host": host, "user": d["login"], "active": True}]}
 
@@ -1591,23 +1588,20 @@ def selftest():
   assert by["acme/api#486"]["stackParent"] == 484 and by["acme/api#486"]["autoMerge"] and by["acme/api#484"]["mergeQueue"]["position"] == 2
   assert by["octo-labs/infra#77"]["requestedVia"] == "team:platform" and by["acme/web#1290"]["requestedVia"] == "direct"
   assert by["acme/api#488"]["requestedVia"] is None
-  # workload: computed from already-fetched inbox data, filters bots, teams, drafts, hidden repos.
-  wl = team_workload(demo)
-  wl_by = {r["login"]: r for r in wl}
-  assert all(r["pending"] >= 0 and r["done"] >= 0 for r in wl)
+  # workload: org_load counts all pending reviews org-wide, not just the user's inbox.
+  orgs = {p["owner"] for p in all_prs(demo) if p.get("owner")}
+  wl = team_workload([org_load(demo_gql, o) for o in orgs])
+  assert [(r["login"], r["pending"]) for r in wl] == [
+    ("diego-m", 4), ("priya-k", 3), ("tom-h", 3), ("sam-r", 2), ("yuki-s", 1), ("crow-demo", 0), ("lee-w", 0),
+  ]
   assert wl == sorted(wl, key=lambda r: (-r["pending"], r["login"]))
-  # bots (dependabot, renovate) must not appear in workload
-  assert "dependabot" not in wl_by and "renovate" not in wl_by
-  # team requests (team:platform, team:backend) are skipped — only direct logins
-  assert not any(r["login"].startswith("team:") for r in wl)
-  # hidden repos should be filtered out
-  wl_hidden = team_workload(demo, {"acme/api"})
-  wl_hidden_by = {r["login"]: r for r in wl_hidden}
-  # hiding a repo with pending reviews should reduce the count
-  assert wl_hidden_by.get("crow-demo", {}).get("pending", 0) <= wl_by.get("crow-demo", {}).get("pending", 0)
-  # draft PRs should not appear in workload
-  wl_all = team_workload(out)
-  assert wl_all == sorted(wl_all, key=lambda r: (-r["pending"], r["login"]))
+  # single org
+  wl_one = team_workload([org_load(demo_gql, "acme")])
+  assert [(r["login"], r["pending"]) for r in wl_one] == [
+    ("diego-m", 4), ("priya-k", 3), ("tom-h", 3), ("yuki-s", 1), ("crow-demo", 0),
+  ]
+  # empty input
+  assert team_workload([]) == []
   assert demo_raws()[1]["search"]["nodes"] == demo_raws()[1]["search"]["nodes"]
   g["DEMO"] = True
   dd = data()
