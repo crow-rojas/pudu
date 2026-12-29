@@ -615,15 +615,18 @@ def cached_org_load(gql, org, account=None):
 def fetch():
   if DEMO:
     d = build(*demo_raws())
-    # why: use ORGS_QUERY (the user's own orgs) instead of PR repo names, which include open-source orgs.
-    orgs = cached_orgs(demo_gql)
-    loads = []
-    for o in orgs:
-      c = cached_org_load(demo_gql, o)
-      # why: orgs with 100+ members return bad data (empty counts); skip them like reviewers() does.
-      if c["total"] <= REVIEWERS_MAX:
-        loads.append(c)
-    d["workload"] = team_workload(loads)
+    try:
+      # why: if ORGS_QUERY fails (e.g. token without read:org scope), workload stays [] but the inbox still loads.
+      orgs = cached_orgs(demo_gql)
+      loads = []
+      for o in orgs:
+        c = cached_org_load(demo_gql, o)
+        # why: orgs with 100+ members return bad data (empty counts); skip them like reviewers() does.
+        if c["total"] <= REVIEWERS_MAX:
+          loads.append(c)
+      d["workload"] = team_workload(loads)
+    except Exception:
+      d["workload"] = []  # why: workload is an extra; a broken ORGS_QUERY must not empty the inbox.
     return {**d, "accounts": DEMO_ACCOUNTS}
   base = "is:pr is:open archived:false"
   # why: GitHub reads merged:>=DATE in UTC; a local date would shift the window near midnight.
@@ -655,17 +658,21 @@ def fetch():
     # why: use ORGS_QUERY (the user's own orgs) instead of PR repo names, which include open-source orgs.
     a = config_account(c)
     account = a and (a["host"], a["user"])
-    orgs = cached_orgs(graphql, account)
-    loads = []
-    for o in orgs:
-      try:
-        c_data = cached_org_load(graphql, o, account)
-        # why: orgs with 100+ members return bad data (empty counts); skip them like reviewers() does.
-        if c_data["total"] <= REVIEWERS_MAX:
-          loads.append(c_data)
-      except Exception:
-        pass  # why: a failing org (SAML, no access) skips its members; the rest still show.
-    d["workload"] = team_workload(loads)
+    try:
+      # why: if ORGS_QUERY fails (e.g. token without read:org scope), workload stays [] but the inbox still loads.
+      orgs = cached_orgs(graphql, account)
+      loads = []
+      for o in orgs:
+        try:
+          c_data = cached_org_load(graphql, o, account)
+          # why: orgs with 100+ members return bad data (empty counts); skip them like reviewers() does.
+          if c_data["total"] <= REVIEWERS_MAX:
+            loads.append(c_data)
+        except Exception:
+          pass  # why: a failing org (SAML, no access) skips its members; the rest still show.
+      d["workload"] = team_workload(loads)
+    except Exception:
+      d["workload"] = []  # why: workload is an extra; a broken ORGS_QUERY must not empty the inbox.
   host = (config_account(c) or {}).get("host") or DEFAULT_HOST
   return {**d, "accounts": accounts.result() or [{"host": host, "user": d["login"], "active": True}]}
 
@@ -1630,6 +1637,23 @@ def selftest():
   ]
   # orgs with 100+ members are skipped by fetch() (like reviewers() does); org_load returns empty counts for them.
   assert org_load(demo_gql, "acme")["total"] <= REVIEWERS_MAX, "acme is small enough for workload"
+  # large-org filter: an org with totalCount > REVIEWERS_MAX must be excluded from workload.
+  def big_org_gql(query, **v):
+    if query == ORGS_QUERY:
+      return {"viewer": {"organizations": {"nodes": [{"login": "acme"}, {"login": "big-corp"}]}}}
+    if query == MEMBERS_QUERY and v.get("org") == "big-corp":
+      return {"organization": {"membersWithRole": {"totalCount": REVIEWERS_MAX + 1, "nodes": []}, "teams": {"nodes": []}}}
+    return demo_gql(query, **v)
+  _reviewers.clear()
+  big_loads = []
+  for o in ["acme", "big-corp"]:
+    c_data = org_load(big_org_gql, o)
+    if c_data["total"] <= REVIEWERS_MAX:
+      big_loads.append(c_data)
+  wl_big = team_workload(big_loads)
+  # big-corp's members must not appear; only acme members show.
+  assert all(r["login"] in {"crow-demo", "diego-m", "priya-k", "tom-h", "yuki-s"} for r in wl_big), "big-corp (101 members) must be excluded from workload"
+  _reviewers.clear()
   # empty input
   assert team_workload([]) == []
   assert demo_raws()[1]["search"]["nodes"] == demo_raws()[1]["search"]["nodes"]
@@ -1652,6 +1676,22 @@ def selftest():
   second_org_calls = [q for q in gql_calls[first_call_count:] if q in (ORGS_QUERY, MEMBERS_QUERY, LOAD_QUERY)]
   assert second_org_calls == [], f"second fetch() repeated org queries: {second_org_calls}"
   assert dd2["workload"] == dd["workload"], "second fetch() returns the same workload from cache"
+  g["demo_gql"] = real_demo_gql
+  g["DEMO"] = False
+  _cache.update(at=0.0, data=None)
+  _reviewers.clear()
+  # ORGS_QUERY failure: when cached_orgs() raises, fetch() must still return PRs with workload=[].
+  def orgs_broken_gql(query, **v):
+    if query == ORGS_QUERY:
+      raise RuntimeError("token has no read:org scope")
+    return real_demo_gql(query, **v)
+  g["demo_gql"] = orgs_broken_gql
+  g["DEMO"] = True
+  _cache.update(at=0.0, data=None)
+  _reviewers.clear()
+  dd_no_orgs = data()
+  assert dd_no_orgs["workload"] == [], "ORGS_QUERY failure must leave workload empty, not crash fetch()"
+  assert any(True for _ in all_prs(dd_no_orgs)), "PRs still load when ORGS_QUERY fails"
   g["demo_gql"] = real_demo_gql
   g["DEMO"] = False
   _cache.update(at=0.0, data=None)
