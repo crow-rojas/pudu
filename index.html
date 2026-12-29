@@ -186,19 +186,6 @@ div.sec .sec-h{cursor:default}
 .sec-err{display:flex;align-items:center;gap:6px;margin:0;padding:8px 14px;border-top:1px solid var(--line);color:var(--warn);font-size:12.5px}
 .sec-err span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
-/* Visual queue shares inbox typography, borders, buttons and status tokens. */
-.visual-grid,.visual-row{display:grid;grid-template-columns:22px minmax(0,1fr) 160px 100px;gap:16px;padding:0 18px;align-items:center}
-.visual-row{position:relative;min-height:64px;border-top:1px solid var(--line-2)}
-.visual-row:hover{background:var(--hover)}
-.visual-row .t::after{content:none}
-.visual-row .t:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.visual-row .btn{justify-self:end}
-.visual-pill{--c:var(--accent);justify-self:start}
-.visual-detail{margin-top:5px;color:var(--muted);font-size:12.5px}
-.visual-detail summary{cursor:pointer;width:fit-content}
-.visual-detail p{margin:8px 0;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
-.visual-note{margin:0;padding:9px 18px;border-top:1px solid var(--line-2);font-size:12px;color:var(--muted)}
-@media(max-width:640px){.visual-grid{display:none}.visual-row{grid-template-columns:22px minmax(0,1fr) auto;gap:8px;padding:10px 14px}.visual-row .body{grid-column:2/-1}.visual-row .visual-pill{grid-column:2}.visual-row .t{white-space:normal}.visual-note{padding:9px 14px}}
 /* table */
 .row{display:grid;grid-template-columns:var(--cols);gap:8px;align-items:center;padding:0 14px 0 10px}
 .cols{height:30px;border-top:1px solid var(--line);color:var(--faint);font-size:12px}
@@ -231,9 +218,6 @@ div.sec .sec-h{cursor:default}
 .tag{display:inline-flex;align-items:center;gap:4px;height:18px;padding:0 6px;border-radius:5px;font-size:11.5px;background:var(--surface-2);color:var(--muted);flex:none}
 .tag .i{width:12px;height:12px}
 .tag code{font:11px var(--mono);max-width:180px;overflow:hidden;text-overflow:ellipsis}
-.tag.chip-warn{background:color-mix(in srgb,var(--warn) 14%,transparent);color:var(--warn)}
-.tag.chip-bad{background:color-mix(in srgb,var(--bad) 14%,transparent);color:var(--bad)}
-.tag.chip-info{background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--accent)}
 .lbl i{width:7px;height:7px;border-radius:50%;background:var(--lc,var(--faint))}
 .people{display:flex;justify-content:center;padding-left:6px}
 .people .av{margin-left:-6px}
@@ -428,7 +412,7 @@ const T = {
     themeTip: 'Toggle theme (t)', langTip: 'Cambiar a español (l)', k_lang: 'Switch language (English / Español)', helpTip: 'Keyboard shortcuts (?)', sections: 'Sections', connecting: 'Connecting to GitHub',
     forClaude: 'For Claude:', shortcuts: 'Keyboard shortcuts', done: 'Done', hiddenNote: "Hidden repos don't count or notify. Alt-click keeps only that one.", all: 'All', noneBtn: 'None', filterRepos: 'Filter repos',
     ownerAll: o => `All repos in ${o}`,
-    s_review: 'Pending Bot Review', s_returned: 'Needs your attention', s_approved: 'Approved', s_waiting: 'Waiting for review',
+    s_review: 'Needs your review', s_returned: 'Needs your attention', s_approved: 'Approved', s_waiting: 'Waiting for review',
     s_draft: 'Drafts', s_merged: 'Merged this week', s_bots: 'Bots', s_snoozed: 'Snoozed',
     snoozeTip: 'Snooze (s)', unsnooze: 'Unsnooze', snoozeTitle: w => `Snooze ${w}`, sz_1h: '1 hour', sz_3h: '3 hours', sz_tomorrow: 'Tomorrow 9:00',
     sz_monday: 'Next Monday 9:00', pickTime: 'Pick a date and time', snooze: 'Snooze', untilAt: x => `until ${x}`,
@@ -463,7 +447,6 @@ const T = {
     rereview: 'New commits', rereviewTip: 'New commits since your review', waiting: 'Waiting for review',
     viaTeam: s => `via team ${s}`, viaTeamTip: s => `They asked the ${s} team, not you directly`, queue: n => n ? `Queue #${n}` : 'In queue', queueTip: s => `Merge queue: ${s}`,
     autoMerge: 'Auto-merge', autoMergeTip: 'GitHub merges it once the required checks and reviews pass', onTopOf: n => `on top of #${n}`,
-    chipMigration: 'This PR includes database migrations', chipHotfix: 'Branch name indicates a hotfix', chipLarge: 'Large PR: 500+ changed lines', chipLargeLabel: 'large',
     workloadTitle: 'Review load', you: 'you', workloadTip: (p, d) => `${p} pending review${p === 1 ? '' : 's'}, ${d} reviewed`,
     openThreads: n => `${n} open thread${n === 1 ? '' : 's'}`, nothingIn: 'Nothing in:', noMatchIn: 'No matches in:', truncTip: 'Open the full search on GitHub (Pudú fetched only part of it)',
     someRepos: (a, b) => `${a} of ${b} repos`, allRepos: 'All repos', saveReposFail: "Couldn't save the repos:",
@@ -496,7 +479,7 @@ const T = {
     themeTip: 'Cambiar tema (t)', langTip: 'Switch to English (l)', k_lang: 'Cambiar idioma (English / Español)', helpTip: 'Atajos de teclado (?)', sections: 'Secciones', connecting: 'Conectando con GitHub',
     forClaude: 'Para Claude:', shortcuts: 'Atajos de teclado', done: 'Listo', hiddenNote: 'Los repos ocultos no cuentan ni notifican. Alt-clic deja solo ese.', all: 'Todos', noneBtn: 'Ninguno', filterRepos: 'Filtrar repos',
     ownerAll: o => `Todos los repos de ${o}`,
-    s_review: 'Revisión del bot pendiente', s_returned: 'Necesitan tu atención', s_approved: 'Aprobados', s_waiting: 'Esperando review',
+    s_review: 'Necesitan tu review', s_returned: 'Necesitan tu atención', s_approved: 'Aprobados', s_waiting: 'Esperando review',
     s_draft: 'Drafts', s_merged: 'Mergeados esta semana', s_bots: 'Bots', s_snoozed: 'Pospuestos',
     snoozeTip: 'Posponer (s)', unsnooze: 'Reactivar', snoozeTitle: w => `Posponer ${w}`, sz_1h: '1 hora', sz_3h: '3 horas', sz_tomorrow: 'Mañana 9:00',
     sz_monday: 'El lunes 9:00', pickTime: 'Elegir fecha y hora', snooze: 'Posponer', untilAt: x => `hasta ${x}`,
@@ -531,7 +514,6 @@ const T = {
     rereview: 'Commits nuevos', rereviewTip: 'Commits nuevos desde tu review', waiting: 'Esperando review',
     viaTeam: s => `vía equipo ${s}`, viaTeamTip: s => `Se lo pidieron al equipo ${s}, no a ti directamente`, queue: n => n ? `Cola #${n}` : 'En cola', queueTip: s => `Merge queue: ${s}`,
     autoMerge: 'Auto-merge', autoMergeTip: 'GitHub lo mergea cuando pasen los checks y reviews requeridos', onTopOf: n => `sobre #${n}`,
-    chipMigration: 'Esta PR incluye migraciones de base de datos', chipHotfix: 'El nombre de la rama indica un hotfix', chipLarge: 'PR grande: 500+ líneas cambiadas', chipLargeLabel: 'grande',
     workloadTitle: 'Carga de reviews', you: 'tú', workloadTip: (p, d) => `${p} review${p === 1 ? '' : 's'} pendiente${p === 1 ? '' : 's'}, ${d} revisada${d === 1 ? '' : 's'}`,
     openThreads: n => `${n} hilo${n === 1 ? '' : 's'} sin resolver`, nothingIn: 'Nada en:', noMatchIn: 'Sin coincidencias en:', truncTip: 'Abre la búsqueda completa en GitHub (Pudú trajo solo una parte)',
     someRepos: (a, b) => `${a} de ${b} repos`, allRepos: 'Todos los repos', saveReposFail: 'No pude guardar los repos:',
@@ -790,9 +772,6 @@ function flags(p, sec, depth) {
     out.push(`<span class="tag lbl"><i ${c}></i>${esc(l.name)}</span>`);
   }
   if (ls.length > 2) out.push(`<span class="tag z" data-tip="${esc(ls.slice(2).map(l => l.name).join(', '))}">+${ls.length - 2}</span>`);
-  if (p.hasMigrations) out.push(`<span class="tag chip-warn z" data-tip="${esc(t('chipMigration'))}">migrations</span>`);
-  if (p.isHotfix) out.push(`<span class="tag chip-bad z" data-tip="${esc(t('chipHotfix'))}">hotfix</span>`);
-  if (p.isLarge) out.push(`<span class="tag chip-info z" data-tip="${esc(t('chipLarge'))}">${t('chipLargeLabel')}</span>`);
   return out.join('');
 }
 // why: a stack reads bottom-up, so each child sits right under the PR it builds on.
@@ -869,38 +848,6 @@ function matches(p) {
 }
 
 /* render */
-function pendingHumanReviews(d) {
-  const known = SECTIONS.flatMap(sec => arr(sec.get(d || {})));
-  return arr(d?.visualReview?.items).filter(p =>
-    p.technical_ready === true &&
-    /^https:\/\/github\.com\/Finnecto\/[A-Za-z0-9_.-]+\/pull\/\d+$/.test(String(p.url || '')) &&
-    !known.some(pr => pr.url === p.url && (decisionOf(pr) === 'APPROVED' || pr.mergedAt)));
-}
-
-function visualReviewPanel(d) {
-  const queue = d.visualReview;
-  if (!queue) return '';
-  const es = LANG === 'es';
-  const items = pendingHumanReviews(d);
-  const known = SECTIONS.flatMap(sec => arr(sec.get(d)));
-  const visible = items.filter(p => (!S.q || norm([p.url, p.reason, known.find(pr => pr.url === p.url)?.title].join(' ')).includes(norm(S.q))));
-  const title = es ? 'Revisión humana pendiente' : 'Pending human review';
-  const updated = queue.updatedAt ? fullDate(queue.updatedAt) : '';
-  const rows = visible.map(p => {
-    const pr = known.find(pr => pr.url === p.url) || p;
-    const number = p.url.split('/').pop();
-    const summary = p.review_summary || {};
-    const paragraphs = [
-      ['Cuál es el dolor', summary.pain || 'Resumen del problema pendiente de actualización.'],
-      ['Cómo se resuelve', summary.solution || 'Resumen de la solución pendiente de actualización.'],
-      ['Qué tener en cuenta al revisar', summary.review || p.reason || 'Revisa el comportamiento y el alcance de la PR.']
-    ].map(([label, text]) => `<p><strong>${esc(label)}:</strong> ${esc(text)}</p>`).join('');
-    return `<article class="visual-row">${avatar(pr.author, pr.authorAvatar)}<div class="body"><a class="t" href="${esc(p.url)}" target="_blank" rel="noopener">${esc(pr?.title || (es ? 'Revisar PR' : 'Review PR'))}</a><div class="meta"><span class="num">#${esc(number)}</span><span class="repo">${esc(p.url.split('/')[4])}</span>${pr?.author ? `<span class="sep">·</span><span>${esc(pr.author)}</span>` : ''}</div><details class="visual-detail"><summary>${es ? 'Qué revisar' : 'What to check'}</summary>${paragraphs}</details></div><span class="pill visual-pill"><b>${es ? 'Revisión humana' : 'Human review'}</b></span><a class="btn" href="${esc(p.url)}" target="_blank" rel="noopener">${es ? 'Abrir PR' : 'Open PR'}</a></article>`;
-  }).join('');
-  const empty = !queue.available ? (es ? 'Lista no disponible.' : 'Queue unavailable.') : (es ? 'Sin pendientes para mostrar.' : 'No pending items to show.');
-  return `<details class="sec" id="sec-visual-review" open><summary class="sec-h">${ico('chev', 'chev')}<h2>${title}</h2><span class="n">${visible.length}</span></summary><div class="visual-grid cols"><span></span><span>${t('title')}</span><span>${t('status')}</span><span></span></div>${rows || `<p class="visual-note">${empty}</p>`}<footer class="visual-note">${es ? 'Confirma tu visto bueno en el chat.' : 'Confirm your approval in chat.'}${updated ? ` · ${t('updated')}: ${esc(updated)}` : ''}</footer></details>`;
-}
-
 function render() {
   const d = S.data;
   const filtering = !!S.q;
@@ -932,7 +879,7 @@ function render() {
   const refocus = !hadFocus && fa?.closest?.('#app') && (fa.dataset.copySec ? `[data-copy-sec="${CSS.escape(fa.dataset.copySec)}"]`
     : fa.matches('summary') && fa.parentElement.id ? `#${CSS.escape(fa.parentElement.id)} > summary` : null);
   const app = $('#app');
-  app.innerHTML = visualReviewPanel(d) + html;
+  app.innerHTML = html;
   delete app.dataset.empty;
   app.setAttribute('aria-busy', 'false');
   if (hadFocus && S.sel) $(`.pr[data-id="${CSS.escape(S.sel)}"] .t`)?.focus({preventScroll: true});
@@ -1136,9 +1083,9 @@ $('#rev-org').addEventListener('change', e => { store.set('revOrg', e.target.val
 
 function renderChrome() {
   const d = S.data;
-  const pending = pendingHumanReviews(d).length;
-  document.title = pending ? `(${pending}) Pudú` : 'Pudú';
-  setFavicon(pending);
+  const urgent = arr(d?.review?.humans).length + arr(d?.mine?.returned).length;
+  document.title = urgent ? `(${urgent}) Pudú` : 'Pudú';
+  setFavicon(urgent);
   const me = $('#me');
   if (safeUrl(d?.avatarUrl) && me.getAttribute('src') !== d.avatarUrl) { me.src = d.avatarUrl; me.alt = d.login || ''; }
   $('#me-ini').textContent = String(d?.login || '').slice(0, 1);
